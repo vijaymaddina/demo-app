@@ -1,0 +1,53 @@
+name: promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Promote to"
+        type: choice
+        options: [uat, prod]
+      tag:
+        description: "Image tag (empty = the tag currently running in the previous environment)"
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/vijaymaddina/demo-app
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Checkout config repo
+        uses: actions/checkout@v4
+        with:
+          repository: vijaymaddina/demo-app-config
+          ssh-key: ${{ secrets.CONFIG_REPO_DEPLOY_KEY }}
+
+      - name: Decide which tag to promote
+        run: |
+          TAG="${{ inputs.tag }}"
+          if [ -z "$TAG" ]; then
+            FROM=dev
+            if [ "${{ inputs.environment }}" = "prod" ]; then FROM=uat; fi
+            TAG=$(grep newTag overlays/$FROM/kustomization.yaml | awk '{print $2}' | tr -d '"')
+            echo "No tag given: using the tag running in $FROM"
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "Promoting $IMAGE:$TAG to ${{ inputs.environment }}"
+
+      - name: Check the image exists in the registry
+        run: docker manifest inspect $IMAGE:$TAG > /dev/null && echo "Image found"
+
+      - name: Update the overlay and push
+        working-directory: overlays/${{ inputs.environment }}
+        run: |
+          kustomize edit set image $IMAGE=$IMAGE:$TAG
+          git config user.name  "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git commit -am "promote demo-app $TAG to ${{ inputs.environment }}"
+          git push
